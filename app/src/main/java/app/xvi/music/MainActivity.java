@@ -42,6 +42,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean started = false;
     /** The page has the current queue; afterwards it is only resent when the timeline changes. */
     private boolean queueSent = false;
+    private float insetTop = 0f, insetRight = 0f, insetBottom = 0f, insetLeft = 0f, imeBottom = 0f;
 
     @Override public void onCreate(Bundle saved) {
         settings = new Settings(this);
@@ -49,6 +50,7 @@ public final class MainActivity extends ComponentActivity {
         boolean dark = settings.dark(getResources().getConfiguration());
         setTheme(dark ? R.style.AppTheme_Dark : R.style.AppTheme_Light);
         super.onCreate(saved);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         web = new WebView(this);
         // Keep the native canvas visible until the themed HTML has actually painted.
         web.setAlpha(0f);
@@ -61,8 +63,15 @@ public final class MainActivity extends ComponentActivity {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1001);
         }
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
-            androidx.core.graphics.Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            float density = Math.max(1f, getResources().getDisplayMetrics().density);
+            androidx.core.graphics.Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            androidx.core.graphics.Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            insetTop = bars.top / density;
+            insetRight = bars.right / density;
+            insetBottom = bars.bottom / density;
+            insetLeft = bars.left / density;
+            imeBottom = Math.max(0f, (ime.bottom - bars.bottom) / density);
+            emitInsets();
             return WindowInsetsCompat.CONSUMED;
         });
         WebSettings options = web.getSettings();
@@ -79,6 +88,7 @@ public final class MainActivity extends ComponentActivity {
             @Override public void onPageFinished(WebView v, String url) {
                 ready = true;
                 queueSent = false;
+                emitInsets();
                 emit(true);
             }
         });
@@ -214,14 +224,24 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void appearance(boolean dark) {
         int canvas = dark ? PAPER_DARK : PAPER_LIGHT;
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(canvas));
+        getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
         root.setBackgroundColor(canvas);
         web.setBackgroundColor(canvas);
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), root);
         bars.setAppearanceLightStatusBars(!dark);
         bars.setAppearanceLightNavigationBars(!dark);
+    }
+
+    private void emitInsets() {
+        if (!ready || isDestroyed()) return;
+        String js = String.format(java.util.Locale.US, "window.onInsets?.(%.1f,%.1f,%.1f,%.1f,%.1f)",
+                insetTop, insetRight, insetBottom, insetLeft, imeBottom);
+        web.evaluateJavascript(js, null);
     }
 
     private void respond(JavaScriptReplyProxy reply, int id, Object value, String error) {

@@ -1,7 +1,7 @@
 // Page templates. Every function returns markup for the current state and never changes it.
 import {escape as e, time} from './model.js';
 import {s, current, playbackDuration, entitySubscriptions, pendingEntities, pendingSubscriptions, entityKey, songArtists} from './state.js';
-import {html, icon, button, art, loading, loadingInline, busySpinner, retryInline, empty, loadMore, rows, cards, durationLabel, sleepText} from './components.js';
+import {html, icon, button, art, loading, loadingInline, skeletonCards, skeletonRows, skeletonComments, busySpinner, retryInline, empty, loadMore, rows, cards, durationLabel, sleepText} from './components.js';
 
 const TABS = [['home', '发现', 'home'], ['search', '搜索', 'search'], ['library', '音乐库', 'library'], ['settings', '设置', 'settings']];
 export const TOP_PAGES = TABS.map(([id]) => id);
@@ -80,17 +80,17 @@ export function artistLinks(song, source) {
 }
 
 /** Shared states of a paged list: first load, first failure, refresh and refresh failure. */
-function paged(has, body, {loadingText, busyText, retry}) {
-  if (s.busy && !has) return loading(loadingText);
+function paged(has, body, {loadingText, busyText, retry, skeleton}) {
+  if (s.busy && !has) return skeleton ? skeleton(loadingText) : loading(loadingText);
   if (s.error && !has) return empty(s.error, retry);
   return html`${body}${has && s.busy ? loadingInline(busyText) : ''}${has && s.error ? retryInline(s.error, retry) : ''}`;
 }
 
 function home() {
   const has = s.home.length;
-  const body = has ? cards(s.home, 'homecard') : s.busy ? loading('正在准备推荐…') : s.error ? empty(s.error, 'refresh') : empty('还没有推荐内容', 'refresh');
+  const body = has ? cards(s.home, 'homecard') : s.busy ? skeletonCards(6, '正在准备推荐…') : s.error ? empty(s.error, 'refresh') : empty('还没有推荐内容', 'refresh');
   return html`
-    <button class="searchbox" data-action="tab:search">${icon('search')}搜索歌曲、歌手、专辑</button>
+    <button class="searchbox" data-action="searchfocus">${icon('search')}搜索歌曲、歌手、专辑</button>
     <button class="feature" data-action="daily">
       ${art('')}
       <p>每日推荐</p>
@@ -130,12 +130,14 @@ export function search() {
   const has = s.type === 1 ? s.songs.length : s.cards.length;
   const kind = s.type === 100 ? 'artist' : s.type === 10 ? 'album' : 'playlist';
   const results = !s.query.trim() ? searchStart() : s.type === 1 ? rows() || empty('没有找到相关歌曲') : cards(s.cards, kind);
-  const body = s.busy && !has && s.offset === 0 ? loading('正在搜索…') : s.error && !has ? empty(s.error, 'search') : results;
+  const searchSkeleton = s.type === 1 ? skeletonRows(6, '正在搜索…') : skeletonCards(6, '正在搜索…');
+  const body = s.busy && !has && s.offset === 0 ? searchSkeleton : s.error && !has ? empty(s.error, 'search') : results;
   const types = [[1, '单曲'], [1000, '歌单'], [100, '歌手'], [10, '专辑']];
   return html`
     <form id="searchform" class="searchbox">
       ${icon('search')}
       <input id="query" value="${e(s.query)}" placeholder="搜索歌曲、歌手、专辑" aria-label="搜索关键词" enterkeyhint="search">
+      <button type="button" id="clearquery" class="icon search-clear" data-action="clearquery" aria-label="清空搜索" ${s.query ? '' : 'hidden'}>${icon('close')}</button>
       <button type="submit">搜索</button>
     </form>
     <div id="searchsuggestions">${suggestionMarkup()}</div>
@@ -149,7 +151,7 @@ export function search() {
 function library() {
   const has = s.library.length;
   const body = !s.settings.loggedIn ? empty('登录后查看收藏的歌单', 'account', '登录')
-    : has ? cards(s.library, 'librarycard') : s.busy ? loading('正在加载歌单…') : s.error ? empty(s.error, 'refresh') : empty('还没有收藏的歌单');
+    : has ? cards(s.library, 'librarycard') : s.busy ? skeletonCards(6, '正在加载歌单…') : s.error ? empty(s.error, 'refresh') : empty('还没有收藏的歌单');
   const entries = [['heart', '喜欢的音乐', 'likes'], ['clock', '最近播放', 'history'], ['cloud', '音乐云盘', 'cloud'], ['heart', '收藏的歌手', 'favoriteartists'], ['heart', '收藏的专辑', 'favoritealbums']];
   return html`
     <button class="account" data-action="account">
@@ -222,8 +224,8 @@ export function artistPage() {
     </div>
     <div class="chips artist-tabs" aria-label="歌手内容">${tabs.map(([key, label]) =>
       `<button class="chip ${s.artistTab === key ? 'active' : ''}" data-action="artisttab:${key}" aria-pressed="${s.artistTab === key}">${label}</button>`)}</div>
-    ${paged(has, body, {loadingText: '正在加载歌手内容…', busyText: '正在更新歌手内容…', retry: 'artistrefresh'})}
-    ${s.more && !s.error ? '<button class="loadmore" data-action="more">加载更多</button>' : ''}`;
+    ${paged(has, body, {loadingText: '正在加载歌手内容…', busyText: '正在更新歌手内容…', retry: 'artistrefresh', skeleton: s.artistTab === 'albums' ? t => skeletonCards(6, t) : s.artistTab === 'bio' ? null : t => skeletonRows(6, t)})}
+    ${s.more && !s.error ? '<button class="loadmore" data-action="more" data-infinite="true">加载更多</button>' : ''}`;
 }
 
 export function collection() {
@@ -244,7 +246,7 @@ export function collection() {
     </div>` : '';
   return html`
     ${head}
-    ${paged(has, has ? rows() : empty('这里还没有歌曲'), {loadingText: '正在加载歌曲…', busyText: '正在更新歌曲…', retry: 'refresh'})}
+    ${paged(has, has ? rows() : empty('这里还没有歌曲'), {loadingText: '正在加载歌曲…', busyText: '正在更新歌曲…', retry: 'refresh', skeleton: t => skeletonRows(6, t)})}
     ${loadMore()}`;
 }
 
@@ -290,7 +292,7 @@ export function songDetail() {
 export function favoritesPage() {
   const has = s.cards.length;
   const body = has ? cards(s.cards, s.favoriteKind === 'artist' ? 'artist' : 'album') : empty('还没有收藏');
-  return html`${paged(has, body, {loadingText: '正在加载收藏…', busyText: '正在更新收藏…', retry: 'favoritesrefresh'})}${loadMore()}`;
+  return html`${paged(has, body, {loadingText: '正在加载收藏…', busyText: '正在更新收藏…', retry: 'favoritesrefresh', skeleton: t => skeletonCards(6, t)})}${loadMore()}`;
 }
 
 export function rankingsPage() {
@@ -301,7 +303,7 @@ export function rankingsPage() {
       <span class="ranking-title"><b>${e(card.name)}</b><small>${e(card.updateFrequency || '')}</small></span>
       ${icon('next')}
     </button>`)}</div>` : empty('暂无排行榜');
-  return paged(has, list, {loadingText: '正在加载排行榜…', busyText: '正在刷新排行榜…', retry: 'rankingsrefresh'});
+  return paged(has, list, {loadingText: '正在加载排行榜…', busyText: '正在刷新排行榜…', retry: 'rankingsrefresh', skeleton: t => skeletonRows(6, t)});
 }
 
 function commentRows(list) {
@@ -332,8 +334,8 @@ export function commentsPage() {
     <div class="section"><h2>最新评论${s.commentTotal ? ` · ${s.commentTotal}` : ''}</h2></div>
     ${s.comments.length ? commentRows(s.comments) : !s.busy && !s.error ? empty('还没有评论') : ''}
     ${error}
-    ${s.busy ? (has ? loadingInline('正在加载评论…') : loading('正在加载评论…')) : ''}
-    ${s.more && !s.error ? `<button class="loadmore" data-action="more" ${s.busy ? 'disabled' : ''}>加载更多</button>` : ''}`;
+    ${s.busy ? (has ? loadingInline('正在加载评论…') : skeletonComments(4, '正在加载评论…')) : ''}
+    ${s.more && !s.error ? `<button class="loadmore" data-action="more" data-infinite="true" ${s.busy ? 'disabled' : ''}>加载更多</button>` : ''}`;
 }
 
 const PRIVACY = [
@@ -368,6 +370,7 @@ export function player() {
   if (!song) return '';
   const duration = playbackDuration();
   const position = Math.min(Math.max(0, Number(s.playback.position) || 0), duration || Number.MAX_SAFE_INTEGER);
+  const progress = duration ? Math.min(100, (position / duration) * 100) : 0;
   const repeatLabels = ['顺序播放', '单曲循环', '列表循环'];
   const repeatLabel = repeatLabels[s.playback.repeat] || repeatLabels[0];
   const repeatGlyph = s.playback.repeat === 1 ? `<span class="repeat-glyph">${icon('repeat')}<b>1</b></span>` : icon('repeat');
@@ -383,12 +386,12 @@ export function player() {
     <section class="overlay" aria-label="正在播放">
       <header class="header">${button('down', 'closeplayer', '收起播放器')}<small>正在播放</small>${button('queue', 'queue', '播放队列')}</header>
       <div class="content">
-        ${s.lyric ? lyricsView : `<div class="playercover">${art(song.cover, 720)}</div>`}
+        ${s.lyric ? lyricsView : `<button class="playercover" data-action="lyrics" aria-label="查看歌词">${art(song.cover, 720)}</button>`}
         <div class="nowtitle">
           <div><h1>${e(song.name)}</h1><div class="artist-links">${artistLinks(song, 'current')}</div></div>
           ${button('heart', 'like', liked ? '取消喜欢' : '喜欢', liked ? 'liked' : '')}
         </div>
-        <input id="seek" class="progress" type="range" min="0" max="${duration || 1}" value="${duration ? position : 0}" aria-label="播放进度" ${duration ? '' : 'disabled'}>
+        <input id="seek" class="progress" type="range" min="0" max="${duration || 1}" value="${duration ? position : 0}" style="--progress:${progress}%" aria-label="播放进度" ${duration ? '' : 'disabled'}>
         <div class="times"><span id="elapsed">${durationLabel(position)}</span><span id="duration">${durationLabel(duration)}</span></div>
         ${s.playback.error ? `<p class="description error" role="alert">${e(s.playback.error)}</p>` : ''}
         <div class="controls">
@@ -413,6 +416,7 @@ const SLEEP_OPTIONS = [0, 15, 30, 45, 60, 90, -1];
 export function sheet() {
   const titles = {queue: '播放队列', sleep: '定时关闭', logout: '退出登录'};
   const queue = s.playback.queue;
+  const tapPlay = Boolean(s.settings.tapPlay);
   let heading = `<h2>${titles[s.sheet] || ''}</h2>${button('close', 'closesheet', '关闭')}`, body;
   if (s.sheet === 'queue') {
     heading = html`
@@ -421,8 +425,8 @@ export function sheet() {
     body = queue.map((song, i) => html`
       <div class="song queue-row ${i === s.playback.index ? 'active' : ''}" ${i === s.playback.index ? 'aria-current="true"' : ''}>
         <span class="drag" data-drag="${i}" aria-hidden="true">${icon('drag')}</span>
-        <button class="songtitle" data-action="queuedetail:${i}" aria-label="查看 ${e(song.name)}"><b>${e(song.name)}</b><small>${e(song.artist)}</small></button>
-        ${button('play', `jump:${i}`, `播放 ${song.name}`)}
+        <button class="songtitle" data-action="queuedetail:${i}" aria-label="${tapPlay ? '播放' : '查看'} ${e(song.name)}"><b>${e(song.name)}</b><small>${e(song.artist)}</small></button>
+        ${tapPlay ? button('more', `queueview:${i}`, `查看 ${song.name} 详情`) : button('play', `jump:${i}`, `播放 ${song.name}`)}
         ${button('close', `remove:${i}`, `移除 ${song.name}`)}
       </div>`).join('') || empty('播放队列为空');
   } else if (s.sheet === 'sleep') {
@@ -434,8 +438,8 @@ export function sheet() {
   return html`
     <div class="scrim" data-dismiss="sheet">
       <section class="sheet" role="dialog" aria-modal="true" aria-label="${titles[s.sheet] || ''}">
-        <div class="handle"></div>
-        <div class="section">${heading}</div>
+        <div class="handle-wrap" data-sheet-drag="true"><div class="handle"></div></div>
+        <div class="section" data-sheet-drag="true">${heading}</div>
         ${body}
       </section>
     </div>`;

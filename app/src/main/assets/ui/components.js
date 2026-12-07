@@ -38,6 +38,7 @@ export const icons = {
   music: 'M9 18V5l11-2v13M9 16c-7-3-7 6 0 3m11-5c-7-3-7 6 0 3',
   refresh: 'M20 7v5h-5M4 17v-5h5M5 8a8 8 0 0 1 14-2M19 16A8 8 0 0 1 5 18',
   chart: 'M4 20h16M6 16V9h4v7M14 16V4h4v12',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 
 export const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[name] || icons.music}"/></svg>`;
@@ -62,6 +63,21 @@ export const loading = (message = '正在加载…') =>
 export const loadingInline = (message = '正在更新…') =>
   `<div class="inline-status" role="status">${spinner(message)}<span>${e(message)}</span></div>`;
 
+export const skeletonCards = (count = 6, message = '正在加载…') => html`
+  <div class="skeleton-cards" role="status" aria-label="${e(message)}">
+    ${Array.from({length: count}, () => '<div aria-hidden="true"><div class="skeleton-block skeleton-card-art"></div><div class="skeleton-block skeleton-line"></div><div class="skeleton-block skeleton-line short"></div></div>')}
+  </div>`;
+
+export const skeletonRows = (count = 6, message = '正在加载…') => html`
+  <div role="status" aria-label="${e(message)}">
+    ${Array.from({length: count}, () => '<div class="skeleton-row" aria-hidden="true"><div class="skeleton-block skeleton-row-art"></div><div class="skeleton-row-body"><div class="skeleton-block skeleton-line"></div><div class="skeleton-block skeleton-line short"></div></div></div>')}
+  </div>`;
+
+export const skeletonComments = (count = 4, message = '正在加载…') => html`
+  <div role="status" aria-label="${e(message)}">
+    ${Array.from({length: count}, () => '<div class="skeleton-comment" aria-hidden="true"><div class="skeleton-block skeleton-avatar"></div><div class="skeleton-row-body"><div class="skeleton-block skeleton-line short"></div><div class="skeleton-block skeleton-line"></div><div class="skeleton-block skeleton-line"></div></div></div>')}
+  </div>`;
+
 export const busySpinner = () => spinner('正在处理');
 
 export const retryInline = (message, action, label = '重试') =>
@@ -76,15 +92,24 @@ export function empty(message, action, label = '重试') {
 }
 
 export const loadMore = () =>
-  s.more ? `<button class="loadmore" data-action="more" ${s.busy ? 'disabled' : ''}>${s.busy ? '正在加载…' : '加载更多'}</button>` : '';
+  s.more ? `<button class="loadmore" data-action="more" data-infinite="true" ${s.busy ? 'disabled' : ''}>${s.busy ? '正在加载…' : '加载更多'}</button>` : '';
 
 export function rows(list = s.songs, action = 'song') {
-  return list.map((song, i) => html`
-    <div class="song ${current()?.id === song.id ? 'active' : ''}" data-song-id="${e(song.id)}">
-      <button class="songcover" data-action="${action}:${i}" aria-label="查看 ${e(song.name)}">${art(song.cover, 160)}</button>
-      <button class="songtitle" data-action="${action}:${i}" aria-label="查看 ${e(song.name)}"><b>${e(song.name)}</b><small>${e(song.artist || song.album)}</small></button>
-      ${button('play', `${action}play:${i}`, `播放 ${song.name}`)}
-    </div>`).join('');
+  const tapPlay = Boolean(s.settings.tapPlay);
+  return list.map((song, i) => {
+    const meta = song.artist && song.album && song.artist !== song.album ? `${song.artist} · ${song.album}` : song.artist || song.album;
+    const rowLabel = `${tapPlay ? '播放' : '查看'} ${song.name}`;
+    const trailing = tapPlay
+      ? button('more', `${action}detail:${i}`, `查看 ${song.name} 详情`)
+      : button('play', `${action}play:${i}`, `播放 ${song.name}`);
+    return html`
+      <div class="song ${current()?.id === song.id ? 'active' : ''}" data-song-id="${e(song.id)}">
+        <button class="songcover" data-action="${action}:${i}" aria-label="${e(rowLabel)}">${art(song.cover, 160)}</button>
+        <button class="songtitle" data-action="${action}:${i}" aria-label="${e(rowLabel)}"><b>${e(song.name)}</b><small>${e(meta)}</small></button>
+        ${s.likes.has(song.id) ? `<span class="song-liked" aria-label="已喜欢">${icon('heart')}</span>` : ''}
+        ${trailing}
+      </div>`;
+  }).join('');
 }
 
 export function cards(list, kind = 'playlist') {

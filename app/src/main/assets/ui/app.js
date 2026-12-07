@@ -13,16 +13,22 @@ app.addEventListener('error', event => {
   image.hidden = true;
   image.nextElementSibling?.removeAttribute('hidden');
 }, true);
+app.addEventListener('load', event => {
+  const image = event.target;
+  if (image?.tagName !== 'IMG' || !image.closest?.('.artbox')) return;
+  image.classList?.add('loaded');
+}, true);
 
-let qrTimer, toastTimer, pollGeneration = 0, lyricRequest = 0;
+let qrTimer, toastTimer, toastHideTimer, pollGeneration = 0, lyricRequest = 0;
 let initialized = !isAndroid;
-let lyricAutoScrollUntil = 0;
+let lyricAutoScrollUntil = 0, userScrollingLyrics = false;
 let accountGeneration = 0;
 let suggestTimer, suggestGeneration = 0, composingSearch = false, searchStartGeneration = 0;
+let seeking = false, navDirection = '', infiniteObserver = null;
 /** Background loading of a long playlist into the queue; any new queue cancels it. */
 let fillGeneration = 0, queueFill = Promise.resolve();
-/** Queue row being dragged, if any. */
-let drag = null;
+/** Active pointer gestures for queue reorder, sheet dismiss, player dismiss and mini player swipe. */
+let drag = null, dragScrollRaf = 0, sheetDrag = null, playerDrag = null, miniGesture = null;
 
 // Search suggestions
 
@@ -40,6 +46,8 @@ function renderSuggestions() {
 }
 function onSearchInput(value) {
   s.query = value;
+  const clearBtn = document.querySelector('#clearquery');
+  if (clearBtn) clearBtn.hidden = !value;
   stopSuggestions();
   if (!composingSearch && s.page === 'search' && value.trim() && value.trim().length <= 200) suggestTimer = setTimeout(() => fetchSuggestions(), 250);
 }
@@ -99,10 +107,22 @@ let playerElement = null, playerStateKey = '', playerAnimation = null, playerTar
 
 function toast(message) {
   const box = document.querySelector('#toast');
+  if (!box) return;
+  clearTimeout(toastTimer);
+  clearTimeout(toastHideTimer);
   box.textContent = message;
   box.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => box.hidden = true, 4500);
+  box.classList?.remove('visible');
+  void box.offsetWidth;
+  box.classList?.add('visible');
+  toastTimer = setTimeout(() => {
+    box.classList?.remove('visible');
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      box.hidden = true;
+    } else {
+      toastHideTimer = setTimeout(() => { box.hidden = true; }, 220);
+    }
+  }, 4500);
 }
 function theme() {
   const dark = s.settings.theme === 'dark' || (s.settings.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -111,11 +131,58 @@ function theme() {
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
 
+window.onInsets = (top = 0, right = 0, bottom = 0, left = 0, imeBottom = 0) => {
+  const style = document.documentElement?.style;
+  if (!style) return;
+  style.setProperty('--safe-top', `${Math.max(0, Number(top) || 0)}px`);
+  style.setProperty('--safe-right', `${Math.max(0, Number(right) || 0)}px`);
+  style.setProperty('--safe-bottom', `${Math.max(0, Number(bottom) || 0)}px`);
+  style.setProperty('--safe-left', `${Math.max(0, Number(left) || 0)}px`);
+  style.setProperty('--ime-bottom', `${Math.max(0, Number(imeBottom) || 0)}px`);
+};
+
+function revealLoadedImages(root) {
+  if (!root?.querySelectorAll) return;
+  for (const img of root.querySelectorAll('.artbox img')) {
+    if (img.complete && img.naturalWidth > 0) img.classList?.add('loaded');
+  }
+}
+
+function observeInfinite() {
+  infiniteObserver?.disconnect();
+  infiniteObserver = null;
+  if (typeof IntersectionObserver !== 'function' || !s.more || s.busy || s.error) return;
+  const main = document.querySelector('main.content');
+  const sentinel = main?.querySelector('[data-infinite="true"]');
+  if (!main || !sentinel) return;
+  infiniteObserver = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    if (!s.more || s.busy || s.error) return;
+    infiniteObserver?.disconnect();
+    more().catch(error => toast(error.message));
+  }, {root: main, rootMargin: '200px'});
+  infiniteObserver.observe(sentinel);
+}
+
+function updateToastOffset(isSubpage, hasMini) {
+  const style = document.documentElement?.style;
+  if (!style) return;
+  const offset = !isSubpage && hasMini ? 'calc(148px + var(--safe-bottom))'
+    : hasMini ? 'calc(88px + var(--safe-bottom))'
+    : !isSubpage ? 'calc(80px + var(--safe-bottom))'
+    : 'calc(24px + var(--safe-bottom))';
+  style.setProperty('--toast-bottom', offset);
+}
+
 function render() {
   if (!initialized) return;
   const focusedQuery = s.page === 'search' && document.activeElement?.id === 'query' ? {start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd} : null;
   const oldScroll = document.querySelector('main.content')?.scrollTop || 0;
-  app.dataset.subpage = String(!TOP_PAGES.includes(s.page));
+  const isSubpage = !TOP_PAGES.includes(s.page);
+  const hasMini = Boolean(current());
+  app.dataset.subpage = String(isSubpage);
+  app.dataset.mini = String(hasMini);
+  updateToastOffset(isSubpage, hasMini);
   const markup = {header: header(), content: mainContent(), mini: mini(), nav: nav()};
   if (!baseRegions.size) app.replaceChildren();
   for (const [name, html] of Object.entries(markup)) {
@@ -126,14 +193,19 @@ function render() {
     if (previous?.node) previous.node.remove();
     baseRegions.set(name, {html, node});
     if (node) {
+      if (name === 'content' && navDirection) {
+        node.classList?.add(navDirection === 'forward' ? 'page-enter-forward' : 'page-enter-back');
+        navDirection = '';
+      }
       const names = Object.keys(markup);
       const following = names.slice(names.indexOf(name) + 1).map(key => baseRegions.get(key)?.node).find(element => element?.isConnected);
       app.insertBefore(node, following || playerElement || app.querySelector('.scrim'));
+      revealLoadedImages(node);
     }
   }
   document.querySelector('main.content').scrollTop = oldScroll;
   renderPlayer();
-  if (!drag) renderSheet();
+  if (!drag && !sheetDrag) renderSheet();
   lockBackground();
   if (focusedQuery) {
     const query = document.querySelector('#query');
@@ -143,17 +215,40 @@ function render() {
     }
   }
   updatePosition(false);
+  observeInfinite();
+}
+function dismissSheetNode(oldSheet) {
+  if (!oldSheet) return;
+  const sheetEl = oldSheet.querySelector('.sheet');
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || typeof oldSheet.animate !== 'function' || !sheetEl) {
+    oldSheet.remove();
+    return;
+  }
+  oldSheet.dataset.closing = 'true';
+  oldSheet.inert = true;
+  const from = getComputedStyle(sheetEl).transform;
+  const scrimAnim = oldSheet.animate([{opacity: 1}, {opacity: 0}], {duration: 180, easing: 'ease', fill: 'forwards'});
+  sheetEl.animate([{transform: from === 'none' ? 'translateY(0)' : from}, {transform: 'translateY(100%)'}], {
+    duration: 200,
+    easing: 'cubic-bezier(.4,0,.8,.2)',
+    fill: 'forwards',
+  });
+  scrimAnim.finished.then(() => oldSheet.remove()).catch(() => oldSheet.remove());
 }
 function renderSheet() {
-  const oldSheet = app.querySelector('.scrim');
+  const oldSheet = app.querySelector('.scrim:not([data-closing="true"])');
   const sheetScroll = oldSheet?.querySelector('.sheet')?.scrollTop || 0;
   const sheetHTML = s.sheet ? sheet() : '';
   if (oldSheet?.dataset.markup === sheetHTML) return;
+  if (!sheetHTML) {
+    dismissSheetNode(oldSheet);
+    return;
+  }
   oldSheet?.remove();
-  if (!sheetHTML) return;
   const node = elementFrom(sheetHTML);
   node.dataset.markup = sheetHTML;
   app.append(node);
+  revealLoadedImages(node);
   node.querySelector('.sheet').scrollTop = sheetScroll;
   if (!oldSheet && s.sheet === 'queue') node.querySelector('.song.active')?.scrollIntoView?.({block: 'center'});
 }
@@ -186,8 +281,12 @@ function bindLyricScroll() {
   const box = playerElement?.querySelector('#lyrics');
   if (!box || box.dataset.bound) return;
   box.dataset.bound = 'true';
+  const markManual = () => { userScrollingLyrics = true; };
+  box.addEventListener('touchstart', markManual, {passive: true});
+  box.addEventListener('pointerdown', markManual, {passive: true});
+  box.addEventListener('wheel', markManual, {passive: true});
   box.addEventListener('scroll', () => {
-    if (Date.now() < lyricAutoScrollUntil || !s.lyricFollow) return;
+    if (!userScrollingLyrics || Date.now() < lyricAutoScrollUntil || !s.lyricFollow) return;
     s.lyricFollow = false;
     render();
   }, {passive: true});
@@ -205,6 +304,7 @@ function renderPlayer() {
     playerElement.tabIndex = -1;
     playerElement.style.transform = 'translateY(100%)';
     app.insertBefore(playerElement, app.querySelector('.scrim'));
+    revealLoadedImages(playerElement);
     playerStateKey = '';
   }
   const key = JSON.stringify([playbackKey(s.playback), current(), songArtists(current()), s.lyric, s.lines, s.lyricError, s.lyricFollow, s.likes.has(current().id)]);
@@ -217,6 +317,7 @@ function renderPlayer() {
     // Keep the loaded artwork element so the cover does not flash on every state change.
     if (cover && nextCover && cover.innerHTML === nextCover.innerHTML) nextCover.replaceWith(cover);
     playerElement.replaceChildren(...next.childNodes);
+    revealLoadedImages(playerElement);
     playerStateKey = key;
     playerElement.querySelector('.content').scrollTop = scroll;
     const lyricBox = playerElement.querySelector('#lyrics');
@@ -272,18 +373,20 @@ function transitionPlayer(open) {
 /** Updates the frequently changing parts in place: progress, times, sleep countdown and the active lyric. */
 function updatePosition(scroll = true) {
   const duration = playbackDuration(), position = Math.max(0, Number(s.playback.position) || 0);
+  const ratio = duration ? Math.min(1, position / duration) : 0;
   const seek = document.querySelector('#seek');
-  if (seek && document.activeElement !== seek) {
+  if (seek && !seeking) {
     seek.max = Math.max(1, duration);
     seek.value = duration ? Math.min(position, duration) : 0;
     seek.disabled = !duration;
+    seek.style?.setProperty('--progress', `${ratio * 100}%`);
   }
   const elapsed = document.querySelector('#elapsed');
-  if (elapsed) elapsed.textContent = durationLabel(position);
+  if (elapsed && !seeking) elapsed.textContent = durationLabel(position);
   const durationNode = document.querySelector('#duration');
   if (durationNode) durationNode.textContent = durationLabel(duration);
   const miniProgress = document.querySelector('#miniprogress');
-  if (miniProgress?.style) miniProgress.style.transform = `scaleX(${duration ? Math.min(1, position / duration) : 0})`;
+  if (miniProgress?.style) miniProgress.style.transform = `scaleX(${ratio})`;
   const playerSleep = document.querySelector('#sleeplabel');
   if (playerSleep) playerSleep.textContent = sleepText(true);
   const settingSleep = document.querySelector('#settingsleep');
@@ -296,7 +399,8 @@ function updatePosition(scroll = true) {
   next?.classList.add('active');
   if (scroll && next && s.lyricFollow) {
     const box = document.querySelector('#lyrics');
-    lyricAutoScrollUntil = Date.now() + 180;
+    userScrollingLyrics = false;
+    lyricAutoScrollUntil = Date.now() + 650;
     box.scrollTo({top: next.offsetTop - box.offsetTop - box.clientHeight / 2 + next.clientHeight / 2, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
   }
 }
@@ -358,6 +462,7 @@ function navigate(page, title) {
   s.stack.push({...entry, scroll: document.querySelector('main.content')?.scrollTop || 0});
   Object.assign(s, {page, title, error: '', busy: false, more: false, offset: 0, songs: [], cards: [], trackIds: [], collection: null, artistInfo: null, artistTab: 'hot', artistBio: null});
   s.request++;
+  navDirection = 'forward';
   render();
   document.querySelector('main.content').scrollTop = 0;
 }
@@ -378,6 +483,7 @@ function back() {
     stopQr();
     s.request++;
     Object.assign(s, s.stack.pop(), {busy: false, error: ''});
+    navDirection = 'back';
     render();
     document.querySelector('main.content').scrollTop = s.scroll;
     return true;
@@ -1015,6 +1121,16 @@ async function action(name, value) {
     case 'likes': if (requireLogin()) await openLikes(); break;
     case 'history': await openHistory(); break;
     case 'search': await searchMore(); break;
+    case 'searchfocus':
+      await tab('search');
+      document.querySelector('#query')?.focus?.({preventScroll: true});
+      break;
+    case 'clearquery':
+      Object.assign(s, {query: '', songs: [], cards: [], offset: 0, more: false, error: ''});
+      stopSuggestions();
+      render();
+      document.querySelector('#query')?.focus?.({preventScroll: true});
+      break;
     case 'suggestretry': await fetchSuggestions(); break;
     case 'suggestion': await searchKeyword(s.suggestions[index]); break;
     case 'searchhistory': await searchKeyword(s.searchHistory[index]); break;
@@ -1042,6 +1158,9 @@ async function action(name, value) {
       if (s.settings.tapPlay) await control('jump', {index});
       else viewSong(s.playback.queue, index, 'queue');
       break;
+    case 'songdetail': viewSong(s.songs, index); break;
+    case 'recentdetail': viewSong(s.history, index); break;
+    case 'queueview': viewSong(s.playback.queue, index, 'queue'); break;
     case 'songplay': await playCollection(index); break;
     case 'recentplay': await start(s.history, index); break;
     case 'playdetail': {
@@ -1119,7 +1238,13 @@ async function action(name, value) {
 
 // Events
 
+let suppressClickUntil = 0;
+
 app.addEventListener('click', async event => {
+  if (Date.now() < suppressClickUntil) {
+    event.preventDefault();
+    return;
+  }
   if (event.target.dataset.dismiss === 'sheet') {
     s.sheet = '';
     render();
@@ -1159,33 +1284,30 @@ app.addEventListener('input', event => {
     else s.query = event.target.value;
   }
   if (event.target.id === 'seek') {
+    seeking = true;
+    const val = Number(event.target.value), max = Number(event.target.max) || 1;
+    event.target.style?.setProperty('--progress', `${Math.min(100, Math.max(0, (val / max) * 100))}%`);
     const elapsed = document.querySelector('#elapsed');
-    if (elapsed) elapsed.textContent = time(Number(event.target.value));
+    if (elapsed) elapsed.textContent = time(val);
   }
 });
 app.addEventListener('change', async event => {
   try {
-    if (event.target.id === 'seek') await control('seek', {position: Number(event.target.value)});
+    if (event.target.id === 'seek') {
+      seeking = false;
+      event.target.classList?.remove('seeking');
+      await control('seek', {position: Number(event.target.value)});
+    }
     if (['quality', 'theme'].includes(event.target.id)) await changeSetting(event.target.id, event.target.value);
   } catch (error) {
     toast(error.message);
   }
 });
 
-// Queue reordering: drag a row by its handle; other rows shift to show where it will land.
-app.addEventListener('pointerdown', event => {
-  const handle = event.target.closest?.('[data-drag]');
-  if (!handle) return;
-  const row = handle.closest('.queue-row'), list = [...row.parentElement.querySelectorAll('.queue-row')];
-  const from = Number(handle.dataset.drag);
-  drag = {from, to: from, list, startY: event.clientY, height: row.getBoundingClientRect().height};
-  row.classList.add('dragging');
-  handle.setPointerCapture?.(event.pointerId);
-  event.preventDefault();
-});
-app.addEventListener('pointermove', event => {
+// Pointer gestures: seekbar tracking, queue reorder with edge scroll, sheet dismiss, player dismiss, mini swipe.
+function updateQueueDrag() {
   if (!drag) return;
-  const {from, height, list} = drag, dy = event.clientY - drag.startY;
+  const {from, height, list} = drag, dy = drag.clientY - drag.startY;
   const to = Math.max(0, Math.min(list.length - 1, from + Math.round(dy / height)));
   drag.to = to;
   list.forEach((row, i) => {
@@ -1196,26 +1318,178 @@ app.addEventListener('pointermove', event => {
     const shift = from < to && i > from && i <= to ? -height : from > to && i < from && i >= to ? height : 0;
     row.style.transform = shift ? `translateY(${shift}px)` : '';
   });
-});
-async function endDrag(event) {
-  if (!drag) return;
-  const {from, to, list} = drag;
-  drag = null;
-  list.forEach(row => {
-    row.style.transform = '';
-    row.classList.remove('dragging');
-  });
-  if (event.type === 'pointerup' && from !== to) {
-    try {
-      await control('move', {from, to});
-    } catch (error) {
-      toast(error.message);
+}
+function tickQueueAutoScroll() {
+  if (!drag || !drag.sheet) {
+    dragScrollRaf = 0;
+    return;
+  }
+  const rect = drag.sheet.getBoundingClientRect(), edge = 56;
+  let delta = 0;
+  if (drag.clientY < rect.top + edge) delta = -Math.ceil(((rect.top + edge - drag.clientY) / edge) * 10);
+  else if (drag.clientY > rect.bottom - edge) delta = Math.ceil(((drag.clientY - (rect.bottom - edge)) / edge) * 10);
+  if (delta !== 0) {
+    const before = drag.sheet.scrollTop;
+    drag.sheet.scrollTop += delta;
+    const moved = drag.sheet.scrollTop - before;
+    if (moved !== 0) {
+      drag.startY -= moved;
+      updateQueueDrag();
     }
   }
-  render();
+  if (typeof requestAnimationFrame === 'function') dragScrollRaf = requestAnimationFrame(tickQueueAutoScroll);
 }
-app.addEventListener('pointerup', endDrag);
-app.addEventListener('pointercancel', endDrag);
+
+app.addEventListener('pointerdown', event => {
+  if (event.target?.id === 'seek') {
+    seeking = true;
+    event.target.classList?.add('seeking');
+    return;
+  }
+  const handle = event.target.closest?.('[data-drag]');
+  if (handle) {
+    const row = handle.closest('.queue-row'), list = [...row.parentElement.querySelectorAll('.queue-row')];
+    const from = Number(handle.dataset.drag);
+    drag = {from, to: from, list, startY: event.clientY, clientY: event.clientY, height: row.getBoundingClientRect().height, sheet: handle.closest('.sheet')};
+    row.classList.add('dragging');
+    handle.setPointerCapture?.(event.pointerId);
+    if (typeof requestAnimationFrame === 'function') dragScrollRaf = requestAnimationFrame(tickQueueAutoScroll);
+    event.preventDefault();
+    return;
+  }
+  const sheetHandle = event.target.closest?.('[data-sheet-drag]');
+  if (sheetHandle && !event.target.closest?.('button')) {
+    const sheetEl = sheetHandle.closest('.sheet');
+    if (sheetEl) {
+      sheetDrag = {el: sheetEl, startY: event.clientY, dy: 0, startTime: Date.now()};
+      sheetEl.classList.add('sheet-dragging');
+      sheetHandle.setPointerCapture?.(event.pointerId);
+      return;
+    }
+  }
+  const overlay = event.target.closest?.('.overlay');
+  if (overlay && s.player && !s.sheet && !event.target.closest?.('button, input, a')) {
+    const lyricBox = event.target.closest?.('#lyrics');
+    if (!lyricBox || lyricBox.scrollTop <= 0) {
+      playerDrag = {el: overlay, startX: event.clientX, startY: event.clientY, dy: 0, active: false, startTime: Date.now()};
+      return;
+    }
+  }
+  const miniEl = event.target.closest?.('.mini');
+  if (miniEl && !event.target.closest?.('.icon')) {
+    miniGesture = {startX: event.clientX, startY: event.clientY, dx: 0, dy: 0};
+  }
+});
+app.addEventListener('pointermove', event => {
+  if (drag) {
+    drag.clientY = event.clientY;
+    updateQueueDrag();
+    return;
+  }
+  if (sheetDrag) {
+    sheetDrag.dy = Math.max(0, event.clientY - sheetDrag.startY);
+    sheetDrag.el.style.transform = `translateY(${sheetDrag.dy}px)`;
+    return;
+  }
+  if (playerDrag) {
+    const dx = event.clientX - playerDrag.startX, dy = event.clientY - playerDrag.startY;
+    if (!playerDrag.active) {
+      if (dy > 14 && dy > Math.abs(dx) * 1.2) {
+        playerDrag.active = true;
+        playerDrag.el.classList.add('player-transition');
+      } else if (Math.abs(dx) > 14 || dy < -10) {
+        playerDrag = null;
+        return;
+      } else {
+        return;
+      }
+    }
+    playerDrag.dy = Math.max(0, dy);
+    playerDrag.el.style.transform = `translateY(${playerDrag.dy}px)`;
+    return;
+  }
+  if (miniGesture) {
+    miniGesture.dx = event.clientX - miniGesture.startX;
+    miniGesture.dy = event.clientY - miniGesture.startY;
+  }
+});
+async function endPointer(event) {
+  if (seeking) {
+    seeking = false;
+    document.querySelector('#seek')?.classList?.remove('seeking');
+  }
+  if (drag) {
+    if (dragScrollRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragScrollRaf);
+    dragScrollRaf = 0;
+    const {from, to, list} = drag;
+    drag = null;
+    list.forEach(row => {
+      row.style.transform = '';
+      row.classList.remove('dragging');
+    });
+    if (event.type === 'pointerup' && from !== to) {
+      try {
+        await control('move', {from, to});
+      } catch (error) {
+        toast(error.message);
+      }
+    }
+    render();
+    return;
+  }
+  if (sheetDrag) {
+    const {el, dy, startTime} = sheetDrag;
+    sheetDrag = null;
+    el.classList.remove('sheet-dragging');
+    const quickFlick = dy > 40 && Date.now() - startTime < 250;
+    if (event.type === 'pointerup' && (dy > 90 || quickFlick)) {
+      s.sheet = '';
+      render();
+    } else {
+      el.style.transform = '';
+      if (typeof el.animate === 'function' && dy > 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        el.animate([{transform: `translateY(${dy}px)`}, {transform: 'translateY(0)'}], {duration: 180, easing: 'cubic-bezier(.2,.8,.2,1)'});
+      }
+    }
+    return;
+  }
+  if (playerDrag) {
+    const {el, dy, active, startTime} = playerDrag;
+    playerDrag = null;
+    if (!active) return;
+    const quickFlick = dy > 48 && Date.now() - startTime < 250;
+    if (event.type === 'pointerup' && (dy > 110 || quickFlick)) {
+      s.player = false;
+      render();
+    } else {
+      el.classList.remove('player-transition');
+      el.style.transform = 'translateY(0)';
+      if (typeof el.animate === 'function' && dy > 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        el.animate([{transform: `translateY(${dy}px)`}, {transform: 'translateY(0)'}], {duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)'});
+      }
+    }
+    return;
+  }
+  if (miniGesture) {
+    const {dx, dy} = miniGesture;
+    miniGesture = null;
+    if (event.type !== 'pointerup') return;
+    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      suppressClickUntil = Date.now() + 300;
+      try {
+        await control(dx < 0 ? 'next' : 'previous');
+      } catch (error) {
+        toast(error.message);
+      }
+    } else if (dy < -44 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+      suppressClickUntil = Date.now() + 300;
+      s.player = true;
+      render();
+    }
+  }
+}
+app.addEventListener('pointerup', endPointer);
+app.addEventListener('pointercancel', endPointer);
 
 document.addEventListener('keydown', event => { if (event.key === 'Escape') back(); });
 document.addEventListener('visibilitychange', () => {

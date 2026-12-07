@@ -114,3 +114,29 @@ test('logout clears search history with the account',async()=>{
   const ui=setup();ui.s.searchHistory=['关键词'];await ui.action('logout');
   assert.deepEqual([...ui.s.searchHistory],[]);assert.ok(ui.nativeCalls.some(c=>c.method==='logout'));
 });
+test('tap to play keeps song details reachable from rows and queue',async()=>{
+  const ui=setup();ui.s.settings.tapPlay=true;ui.s.likes.add('2');
+  const rowHtml=ui.rows();
+  assert.match(rowHtml,/data-action="songdetail:0"/);
+  assert.match(rowHtml,/class="song-liked"/);
+  assert.match(rowHtml,/歌手 · 专辑/);
+  await ui.action('songdetail','0');
+  assert.equal(ui.s.page,'songdetail');assert.equal(ui.s.detailSong.id,'2');
+  ui.s.sheet='queue';
+  assert.match(ui.sheet(),/data-action="queueview:0"/);
+  assert.match(ui.sheet(),/data-sheet-drag="true"/);
+  await ui.action('queueview','1');
+  assert.equal(ui.s.page,'songdetail');assert.equal(ui.s.detailSong.id,'4');
+});
+test('search clear button resets query and results, and player cover toggles lyrics',async()=>{
+  const ui=setup();
+  await ui.action('searchfocus');assert.equal(ui.s.page,'search');
+  ui.s.query='晴天';await ui.action('search');
+  assert.equal(ui.s.songs.length,1);
+  assert.match(ui.search(),/data-action="clearquery"/);
+  await ui.action('clearquery');
+  assert.equal(ui.s.query,'');assert.equal(ui.s.songs.length,0);
+  ui.s.player=true;
+  assert.match(ui.player(),/<button class="playercover" data-action="lyrics"/);
+});
+
